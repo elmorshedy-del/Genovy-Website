@@ -1,0 +1,11 @@
+[build]
+nixpkgs = "nodejs_22_12"
+
+[phases.install]
+cmds = ["cd website && npm install"]
+
+[phases.build]
+cmds = ["cd website && npm run build"]
+
+[start]
+cmd = "cd website && npx serve dist -s -l $PORT"
