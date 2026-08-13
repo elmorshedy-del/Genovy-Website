@@ -1,98 +1,172 @@
 /* eslint-disable react-refresh/only-export-components */
 
 import { useState, useEffect, useRef, useMemo } from 'react'
-import { Canvas, useFrame } from '@react-three/fiber'
-import * as THREE from 'three'
+import { HPO_TERMS, CASES } from './data.js'
 
-// ─── 3D Graph ─────────────────────────────────────────────────────────────────
+// ─── Knowledge graph (real data, lightweight 3D projection, no three.js) ──────
+// Every node is a real HPO term, gene, or disease from data.js — nothing here
+// is randomly generated. A slow ambient rotation keeps it legible as a live
+// instrument rather than a static illustration; drag to inspect it by hand.
 
-function buildGraph(count) {
-  const types = ['gene', 'disease', 'phenotype']
-  const nodes = Array.from({ length: count }, (_, i) => {
-    const theta = Math.random() * Math.PI * 2
-    const phi = Math.acos(2 * Math.random() - 1)
-    const r = 2.4 + Math.random() * 1.4
-    return {
-      id: i,
-      pos: [r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi)],
-      type: types[Math.floor(Math.random() * types.length)],
-    }
+function project(p, rot, w, h, fov) {
+  const cy = Math.cos(rot.y), sy = Math.sin(rot.y)
+  const cx = Math.cos(rot.x), sx = Math.sin(rot.x)
+  const x1 = p.x * cy - p.z * sy
+  const z1 = p.x * sy + p.z * cy
+  const y1 = p.y * cx - z1 * sx
+  const z2 = p.y * sx + z1 * cx
+  const k = fov / (fov + z2)
+  return { x: w / 2 + x1 * k, y: h / 2 + y1 * k, z: z2, s: k }
+}
+
+function buildGraph() {
+  const hpos = HPO_TERMS.slice(0, 8)
+  const nodes = []
+  const R = 160
+  hpos.forEach((it, i) => {
+    const a = (i / hpos.length) * Math.PI * 2
+    nodes.push({
+      id: `hpo:${it.id}`, label: it.label, kind: 'hpo',
+      pos: { x: Math.cos(a) * R * 1.1, y: Math.sin(a) * R * 0.85, z: -R * 0.9 },
+    })
+  })
+  CASES.forEach((c, i) => {
+    const a = (i / CASES.length) * Math.PI * 2 + 0.3
+    nodes.push({ id: `gene:${c.gene}`, label: c.gene, kind: 'gene', pos: { x: Math.cos(a) * 60, y: Math.sin(a) * 40, z: 0 } })
+  })
+  CASES.forEach((c, i) => {
+    const a = (i / CASES.length) * Math.PI * 2 + 0.7
+    nodes.push({ id: `dis:${c.disease}`, label: c.disease, kind: 'disease', pos: { x: Math.cos(a) * R * 1.15, y: Math.sin(a) * R * 0.8, z: R * 0.9 } })
   })
   const edges = []
-  for (let i = 0; i < count; i++) {
-    const n = Math.floor(Math.random() * 3) + 1
-    for (let e = 0; e < n; e++) {
-      const j = Math.floor(Math.random() * count)
-      if (j !== i) edges.push([i, j])
-    }
-  }
+  CASES.forEach(c => {
+    c.phenotypes.forEach(hp => {
+      const h = nodes.find(n => n.id === `hpo:${hp}`)
+      const g = nodes.find(n => n.id === `gene:${c.gene}`)
+      if (h && g) edges.push({ a: h.id, b: g.id })
+    })
+    const g = nodes.find(n => n.id === `gene:${c.gene}`)
+    const d = nodes.find(n => n.id === `dis:${c.disease}`)
+    if (g && d) edges.push({ a: g.id, b: d.id })
+  })
   return { nodes, edges }
 }
 
-const NODE_COLORS = { gene: '#14b8a6', disease: '#f59e0b', phenotype: '#8b5cf6' }
+export function KnowledgeGraph({
+  palette, autoRotate = true, showLabels = true, rotationSpeed = 0.1,
+  width = 1000, height = 620, interactive = true,
+}) {
+  const { nodes, edges } = useMemo(() => buildGraph(), [])
+  const [rot, setRot] = useState({ x: -0.35, y: 0.2 })
+  const [hover, setHover] = useState(null)
+  const rafRef = useRef()
+  const pointer = useRef({ down: false, lx: 0, ly: 0 })
+  const lastT = useRef(0)
 
-function GraphScene({ count }) {
-  const group = useRef()
-  const [graph] = useState(() => buildGraph(count))
-  const edgeGeo = useMemo(() => {
-    const pts = []
-    for (const [a, b] of graph.edges) {
-      pts.push(new THREE.Vector3(...graph.nodes[a].pos))
-      pts.push(new THREE.Vector3(...graph.nodes[b].pos))
+  useEffect(() => {
+    if (!autoRotate) return
+    lastT.current = performance.now()
+    const tick = () => {
+      const now = performance.now()
+      const dt = (now - lastT.current) / 1000
+      lastT.current = now
+      setRot(r => (pointer.current.down ? r : { x: r.x, y: r.y + dt * rotationSpeed }))
+      rafRef.current = requestAnimationFrame(tick)
     }
-    return new THREE.BufferGeometry().setFromPoints(pts)
-  }, [graph])
+    rafRef.current = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(rafRef.current)
+  }, [autoRotate, rotationSpeed])
 
-  useFrame((_, dt) => {
-    if (group.current) {
-      group.current.rotation.y += dt * 0.05
-      group.current.rotation.x += dt * 0.014
-    }
-  })
+  const onDown = e => { if (interactive) pointer.current = { down: true, lx: e.clientX, ly: e.clientY } }
+  const onMove = e => {
+    if (!pointer.current.down) return
+    const dx = e.clientX - pointer.current.lx
+    const dy = e.clientY - pointer.current.ly
+    pointer.current.lx = e.clientX
+    pointer.current.ly = e.clientY
+    setRot(r => ({ x: Math.max(-1.2, Math.min(0.4, r.x - dy * 0.005)), y: r.y + dx * 0.005 }))
+  }
+  const onUp = () => { pointer.current.down = false }
+
+  const FOV = 520
+  const projected = nodes.map(n => ({ ...n, p: project(n.pos, rot, width, height, FOV) }))
+  const byId = Object.fromEntries(projected.map(p => [p.id, p]))
+
+  const sortedEdges = edges
+    .map(e => ({ a: byId[e.a], b: byId[e.b] }))
+    .filter(e => e.a && e.b)
+    .sort((a, b) => (a.a.p.z + a.b.p.z) / 2 - (b.a.p.z + b.b.p.z) / 2)
+  const sortedNodes = [...projected].sort((a, b) => a.p.z - b.p.z)
+  const nodeColor = k => palette[k] || palette.gene
 
   return (
-    <group ref={group}>
-      <lineSegments geometry={edgeGeo}>
-        <lineBasicMaterial color="#14b8a6" transparent opacity={0.13} />
-      </lineSegments>
-      {graph.nodes.map((n, i) => (
-        <mesh key={i} position={n.pos}>
-          <sphereGeometry args={[0.065, 7, 7]} />
-          <meshStandardMaterial color={NODE_COLORS[n.type]} emissive={NODE_COLORS[n.type]} emissiveIntensity={0.7} />
-        </mesh>
-      ))}
-    </group>
+    <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="xMidYMid meet"
+      style={{ width: '100%', height: '100%', display: 'block', cursor: interactive ? 'grab' : 'default', touchAction: 'none' }}
+      onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerLeave={onUp}>
+      <defs>
+        <radialGradient id="gnv-halo" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor={palette.halo || palette.hpo} stopOpacity="0.45" />
+          <stop offset="100%" stopColor={palette.halo || palette.hpo} stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      {palette.bg && <rect width={width} height={height} fill={palette.bg} />}
+      {palette.grid && <line x1="0" y1={height / 2} x2={width} y2={height / 2} stroke={palette.grid} strokeWidth="1" />}
+      {sortedEdges.map((e, i) => {
+        const depth = ((e.a.p.z + e.b.p.z) / 2) / 200
+        const opacity = Math.max(0.06, Math.min(0.55, 0.4 - depth * 0.25))
+        return <line key={i} x1={e.a.p.x} y1={e.a.p.y} x2={e.b.p.x} y2={e.b.p.y} stroke={palette.edge} strokeWidth={0.9} opacity={opacity} />
+      })}
+      {sortedNodes.map(n => {
+        const col = nodeColor(n.kind)
+        const r = n.kind === 'gene' ? 7 : n.kind === 'disease' ? 6 : 4
+        const depthOpacity = Math.max(0.35, Math.min(1, 0.55 + n.p.s * 0.5))
+        const isHover = hover === n.id
+        return (
+          <g key={n.id} onMouseEnter={() => setHover(n.id)} onMouseLeave={() => setHover(h => (h === n.id ? null : h))} style={{ cursor: 'pointer' }}>
+            {isHover && <circle cx={n.p.x} cy={n.p.y} r={r * 4} fill="url(#gnv-halo)" />}
+            <circle cx={n.p.x} cy={n.p.y} r={r * n.p.s} fill={col} opacity={depthOpacity} stroke={palette.stroke || 'none'} strokeWidth="0.5" />
+            {showLabels && (n.kind !== 'hpo' || isHover) && (
+              <text x={n.p.x + r * n.p.s + 6} y={n.p.y + 3}
+                fontFamily={palette.font || 'ui-monospace, monospace'}
+                fontSize={10 * Math.max(0.7, n.p.s)}
+                fontWeight={n.kind === 'gene' ? 600 : 400}
+                fill={palette.label} opacity={depthOpacity} style={{ pointerEvents: 'none' }}>
+                {n.label}
+              </text>
+            )}
+          </g>
+        )
+      })}
+      {!hover && palette.legend !== false && (
+        <g fontFamily={palette.font || 'ui-monospace, monospace'} fontSize="10" fill={palette.sub || palette.label} opacity="0.7">
+          <circle cx={20} cy={height - 46} r={3} fill={palette.hpo} /><text x={30} y={height - 43}>Phenotype</text>
+          <circle cx={20} cy={height - 28} r={4} fill={palette.gene} /><text x={30} y={height - 25}>Gene</text>
+          <circle cx={20} cy={height - 10} r={4} fill={palette.disease} /><text x={30} y={height - 7}>Disease</text>
+        </g>
+      )}
+    </svg>
   )
 }
 
-export function KGraph({ mobile }) {
-  if (mobile) {
-    const dots = [
-      [200,80,'#14b8a6'],[120,150,'#f59e0b'],[290,150,'#8b5cf6'],
-      [70,240,'#14b8a6'],[200,240,'#f59e0b'],[330,240,'#14b8a6'],
-      [140,320,'#8b5cf6'],[260,320,'#f59e0b'],[50,170,'#8b5cf6'],
-      [350,170,'#14b8a6'],[100,350,'#14b8a6'],[300,350,'#8b5cf6'],
-    ]
-    return (
-      <svg viewBox="0 0 400 420" className="w-full h-full" aria-hidden>
-        <line x1="200" y1="80" x2="120" y2="150" stroke="#14b8a6" strokeWidth="1" opacity="0.2"/>
-        <line x1="200" y1="80" x2="290" y2="150" stroke="#14b8a6" strokeWidth="1" opacity="0.2"/>
-        <line x1="120" y1="150" x2="70" y2="240" stroke="#14b8a6" strokeWidth="1" opacity="0.2"/>
-        <line x1="290" y1="150" x2="330" y2="240" stroke="#14b8a6" strokeWidth="1" opacity="0.2"/>
-        <line x1="200" y1="240" x2="140" y2="320" stroke="#14b8a6" strokeWidth="1" opacity="0.2"/>
-        <line x1="200" y1="240" x2="260" y2="320" stroke="#14b8a6" strokeWidth="1" opacity="0.2"/>
-        {dots.map(([cx,cy,fill],i) => (
-          <circle key={i} cx={cx} cy={cy} r={6} fill={fill} opacity={0.75}/>
-        ))}
-      </svg>
-    )
+// ─── DNA helix — thin decorative rail used around the hero ────────────────────
+
+export function DnaHelix({ color = '#0b0b0b', accent = '#ff5c2b', width = 100, height = 600 }) {
+  const turns = 4, steps = 60
+  const points = []
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps
+    const y = t * height
+    const phase = t * turns * Math.PI * 2
+    points.push({ y, x1: width / 2 + Math.cos(phase) * width / 3, x2: width / 2 - Math.cos(phase) * width / 3, d: Math.cos(phase) })
   }
   return (
-    <Canvas camera={{ position: [0,0,7], fov: 55 }} style={{ position:'absolute', inset:0 }}
-      gl={{ antialias: false, alpha: true, powerPreference: 'low-power' }}>
-      <ambientLight intensity={0.4} />
-      <GraphScene count={40} />
-    </Canvas>
+    <svg viewBox={`0 0 ${width} ${height}`} style={{ display: 'block', width: '100%', height: '100%' }} aria-hidden>
+      {points.filter((_, i) => i % 2 === 0).map((p, i) => (
+        <line key={`r${i}`} x1={p.x1} y1={p.y} x2={p.x2} y2={p.y} stroke={accent} strokeWidth={p.d > 0 ? 1.4 : 0.6} opacity={Math.abs(p.d) * 0.4 + 0.2} />
+      ))}
+      <path d={points.map((p, i) => `${i ? 'L' : 'M'}${p.x1},${p.y}`).join(' ')} stroke={color} strokeWidth="1.6" fill="none" />
+      <path d={points.map((p, i) => `${i ? 'L' : 'M'}${p.x2},${p.y}`).join(' ')} stroke={color} strokeWidth="1.6" fill="none" opacity="0.6" />
+    </svg>
   )
 }
 
@@ -139,34 +213,18 @@ export function Counter({ value, suffix = '', prefix = '' }) {
   return <span ref={ref}>{prefix}{count.toLocaleString()}{suffix}</span>
 }
 
-// ─── Shared button styles ─────────────────────────────────────────────────────
+// ─── Buttons ────────────────────────────────────────────────────────────────
 
-export function TealBtn({ href, children, onClick }) {
-  const [hov, setHov] = useState(false)
+export function PrimaryBtn({ href, children, onClick }) {
   const Tag = href ? 'a' : 'button'
   return (
-    <Tag href={href} onClick={onClick}
-      className="inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-xl font-semibold text-sm transition-all duration-250 glow-teal"
-      style={{ background: hov ? '#14b8a6' : '#0d9488', color: 'white', border: '1px solid #14b8a6', transform: hov ? 'translateY(-2px)' : 'translateY(0)', cursor: 'pointer' }}
-      onMouseEnter={() => setHov(true)}
-      onMouseLeave={() => setHov(false)}
-    >{children}</Tag>
+    <Tag href={href} onClick={onClick} className="btn-primary">{children}</Tag>
   )
 }
 
-export function GhostBtn({ href, children }) {
-  const [hov, setHov] = useState(false)
+export function GhostBtn({ href, children, onClick }) {
+  const Tag = href ? 'a' : 'button'
   return (
-    <a href={href}
-      className="inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-xl font-semibold text-sm transition-all duration-300"
-      style={{
-        background: hov ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.03)',
-        color: '#f8fafc',
-        border: '1px solid rgba(255,255,255,0.08)',
-        transform: hov ? 'translateY(-2px)' : 'translateY(0)',
-      }}
-      onMouseEnter={() => setHov(true)}
-      onMouseLeave={() => setHov(false)}
-    >{children}</a>
+    <Tag href={href} onClick={onClick} className="btn-ghost">{children}</Tag>
   )
 }
